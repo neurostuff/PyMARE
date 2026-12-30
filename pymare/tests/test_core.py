@@ -5,7 +5,9 @@ import pandas as pd
 import pytest
 
 from pymare import Dataset, meta_regression
-from pymare.estimators import Hedges, WeightedLeastSquares
+from pymare.datasets import michael2013
+from pymare.effectsize import compute_measure
+from pymare.estimators import DerSimonianLaird, Hedges, WeightedLeastSquares
 
 
 def test_dataset_init(variables):
@@ -176,3 +178,88 @@ def test_dataset_exports_a_shared_sample_size_column():
 
     assert frame["n"].tolist() == [10.0] * 8
     assert frame["set"].tolist() == [0] * 4 + [1] * 4
+
+
+# -----------------------------------------------------------------------------
+# Study identifiers
+# -----------------------------------------------------------------------------
+
+
+def test_dataset_default_study_ids(variables):
+    """Dataset defaults to a 0-based integer index when id is not supplied."""
+    dataset = Dataset(*variables, X_names=["bork"])
+    n_obs = len(variables[0])
+
+    assert dataset.id.shape == (n_obs, 1)
+    assert np.array_equal(dataset.id, np.arange(n_obs)[:, None])
+    assert dataset.to_df()["id"].tolist() == list(range(n_obs))
+
+
+def test_dataset_custom_study_ids_and_dataframe_extraction():
+    """Study ids accept arrays/lists or DataFrame column names and survive round-trips."""
+    ids = np.array(["Smith_2020", "Jones_2021", "Lee_2022", "Patel_2023"])
+    dataset = Dataset(y=np.arange(4.0), v=np.ones(4), id=ids)
+    assert dataset.id.shape == (4, 1)
+    assert dataset.id[:, 0].tolist() == ids.tolist()
+
+    # Round-trip through to_df() for both 1D and parallel 2D datasets.
+    frame = dataset.to_df()
+    assert "id" in frame.columns
+    assert frame["id"].tolist() == ids.tolist()
+    assert Dataset(data=frame).id[:, 0].tolist() == ids.tolist()
+
+    parallel = Dataset(y=np.arange(8.0).reshape(4, 2), v=np.ones((4, 2)), id=ids).to_df()
+    assert parallel["id"].tolist() == np.tile(ids, 2).tolist()
+
+    # Explicit array passed alongside a DataFrame without an "id" column.
+    without_ids = pd.DataFrame({"y": np.arange(4.0), "v": np.ones(4)})
+    assert Dataset(data=without_ids).id[:, 0].tolist() == [0, 1, 2, 3]
+    assert Dataset(data=without_ids, id=ids).id[:, 0].tolist() == ids.tolist()
+
+    # Column name extraction from a DataFrame (including real-world michael2013 data).
+    df_michael, _ = michael2013()
+    ds_michael = Dataset(y="yi", v="vi", id="Study", data=df_michael)
+    assert ds_michael.id.shape == (len(df_michael), 1)
+    assert ds_michael.id[:, 0].tolist() == df_michael["Study"].tolist()
+    results = DerSimonianLaird().fit_dataset(ds_michael).summary()
+    assert results.dataset.id[:, 0].tolist() == df_michael["Study"].tolist()
+
+    # Missing column name in DataFrame raises KeyError consistently with y/v/n/g.
+    with pytest.raises(KeyError):
+        Dataset(data=without_ids, id="nonexistent_col")
+
+
+def test_dataset_rejects_invalid_study_ids():
+    """One identifier per observation, with shape (K,) or (K, 1)."""
+    with pytest.raises(ValueError, match="one identifier per observation"):
+        Dataset(y=np.arange(4.0), v=np.ones(4), id="single_scalar")
+
+    with pytest.raises(ValueError, match="one identifier per observation"):
+        Dataset(y=np.arange(6.0), v=np.ones(6), id=np.zeros((6, 2)))
+
+    with pytest.raises(ValueError, match="same number of rows"):
+        Dataset(y=[1.0, 2.0, 3.0], v=[1.0, 1.0, 1.0], id=["s1", "s2"])
+
+
+def test_study_ids_flow_through_meta_regression_and_compute_measure():
+    """Study ids propagate through meta_regression and compute_measure."""
+    ids = ["study_a", "study_b", "study_c", "study_d"]
+    y = np.array([0.2, 0.5, -0.1, 0.3])
+    v = np.array([0.04, 0.05, 0.06, 0.03])
+
+    results = meta_regression(y=y, v=v, method="DL", id=ids)
+    assert results.dataset.id[:, 0].tolist() == ids
+
+    df = pd.DataFrame({"yi": y, "vi": v, "study_label": ids})
+    results_df = meta_regression(y="yi", v="vi", data=df, method="DL", id="study_label")
+    assert results_df.dataset.id[:, 0].tolist() == ids
+
+    dset = compute_measure(
+        "RM",
+        m=np.array([1.0, 2.0, 3.0]),
+        sd=np.array([0.5, 0.5, 0.5]),
+        n=np.array([20, 25, 30]),
+        return_type="dataset",
+        id=["exp1", "exp2", "exp3"],
+    )
+    assert dset.id[:, 0].tolist() == ["exp1", "exp2", "exp3"]

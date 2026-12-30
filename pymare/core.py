@@ -46,12 +46,18 @@ class Dataset:
         Estimators that support dependent estimates use this to widen their inference
         accordingly; estimators that do not simply ignore it.
         Default = None.
+    id : None or :obj:`numpy.ndarray` of shape (K,) or :obj:`str`, optional
+        1d array of observation/study identifiers with length K, or the name of the
+        corresponding column in ``data``.
+        If None and ``data`` does not contain an ``"id"`` column, defaults to a
+        0-based integer index ``0, 1, ..., K - 1``.
+        Default = None.
     data : None or :obj:`pandas.DataFrame`, optional
-        A pandas DataFrame containing y, v, X, n, and/or g values.
+        A pandas DataFrame containing y, v, X, n, g, and/or id values.
         By default, columns are expected to have the same names as arguments
         (e.g., the y values will be expected in the 'y' column).
         This can be modified by passing strings giving column names to any of the ``y``, ``v``,
-        ``X``, ``n``, or ``g`` arguments.
+        ``X``, ``n``, ``g``, or ``id`` arguments.
         Default = None.
     X_names : None or :obj:`list` of :obj:`str`, optional
         List of length P containing the names of the predictors.
@@ -73,6 +79,7 @@ class Dataset:
         X_names=None,
         add_intercept=True,
         g=None,
+        id=None,
     ):
         if y is None and data is None:
             raise ValueError(
@@ -107,10 +114,20 @@ class Dataset:
             if (g is not None) or ("g" in data.columns):
                 g = data.loc[:, "g" if g is None else g].values if np.ndim(g) == 0 else g
 
+            # id is optional. Compare against None explicitly for the same
+            # reason as g: an array of identifiers passed alongside a DataFrame
+            # cannot be evaluated with `bool()`.
+            if (id is not None) or ("id" in data.columns):
+                id = data.loc[:, "id" if id is None else id].values if np.ndim(id) == 0 else id
+
         self.y = ensure_2d(y)
         self.v = ensure_2d(v)
         self.n = ensure_2d(n)
         self.g = ensure_2d(g)
+        if id is None:
+            self.id = np.arange(self.y.shape[0])[:, None]
+        else:
+            self.id = ensure_2d(id)
         X, names = self._get_predictors(X, X_names, add_intercept)
         self.X = X
         self.X_names = names
@@ -131,6 +148,12 @@ class Dataset:
                 "g must contain one group label per observation, with shape "
                 f"(K,) or (K, 1); got {self.g.shape}."
             )
+        if self.id.ndim != 2 or self.id.shape[1] != 1:
+            raise ValueError(
+                "id must contain one identifier per observation, with shape "
+                f"(K,) or (K, 1); got {self.id.shape}."
+            )
+        _check_inputs_shape(self.y, self.id, "y", "id", row=True)
 
     def _get_predictors(self, X, names, add_intercept):
         if X is None and not add_intercept:
@@ -155,10 +178,10 @@ class Dataset:
         Returns
         -------
         :obj:`pandas.DataFrame`
-            A DataFrame containing the y, v, X, n, and g values.
+            A DataFrame containing the id, y, v, X, n, and g values.
         """
         if self.y.shape[1] == 1:
-            df = pd.DataFrame({"y": self.y[:, 0]})
+            df = pd.DataFrame({"id": self.id[:, 0], "y": self.y[:, 0]})
 
             if self.v is not None:
                 df["v"] = self.v[:, 0]
@@ -177,6 +200,7 @@ class Dataset:
                 df = pd.DataFrame(
                     {
                         "set": np.full(self.y.shape[0], i_set),
+                        "id": self.id[:, 0],
                         "y": self.y[:, i_set],
                     }
                 )
@@ -214,6 +238,7 @@ def meta_regression(
     ci_method="QP",
     alpha=0.05,
     g=None,
+    id=None,
     **kwargs,
 ):
     """Fit the standard meta-regression/meta-analysis model to provided data.
@@ -237,13 +262,13 @@ def meta_regression(
         corresponding column in ``data``.
         Default = None.
     data : None or :obj:`pandas.DataFrame` or :obj:`~pymare.core.Dataset`, optional
-        If a Dataset instance is passed, the y, v, X, n, g and associated arguments are ignored,
-        and data is passed directly to the selected estimator.
-        If a pandas DataFrame, y, v, X, n and/or g values are taken from the DF columns.
+        If a Dataset instance is passed, the y, v, X, n, g, id and associated arguments are
+        ignored, and data is passed directly to the selected estimator.
+        If a pandas DataFrame, y, v, X, n, g and/or id values are taken from the DF columns.
         By default, columns are expected to have the same names as arguments
         (e.g., the y values will be expected in the 'y' column).
-        This can be modified by passing strings giving column names to any of the y, v, X, n, or
-        g arguments.
+        This can be modified by passing strings giving column names to any of the y, v, X, n, g,
+        or id arguments.
     X_names : None or :obj:`list` of :obj:`str`, optional
         List of length P containing the names of the predictors.
         Ignored if ``data`` is provided (use ``X`` to specify columns).
@@ -273,6 +298,10 @@ def meta_regression(
         ``data``. Estimates with the same label are treated as one group by estimators that
         support cluster-robust inference.
         Default = None.
+    id : None or :obj:`numpy.ndarray` of shape (K,) or :obj:`str`, optional
+        Observation/study identifiers, or the name of the corresponding column in ``data``.
+        Defaults to a 0-based integer index ``0, 1, ..., K - 1`` when not provided.
+        Default = None.
     **kwargs
         Optional keyword arguments to pass onto the chosen estimator.
 
@@ -286,7 +315,7 @@ def meta_regression(
     """
     # if data is None or not isinstance(data, Dataset):
     if data is None or not data.__class__.__name__ == "Dataset":
-        data = Dataset(y, v, X, n, data, X_names, add_intercept, g=g)
+        data = Dataset(y, v, X, n, data, X_names, add_intercept, g=g, id=id)
 
     method = method.lower()
 
